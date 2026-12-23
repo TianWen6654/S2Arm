@@ -2494,6 +2494,11 @@ static inline rt_id rt_id_of(const tex_t *t) { return (rt_id){t->serial, t->pool
 // One attachment: the same serial, or storage that overlaps in the same pool (an object over part of a target's storage, a mip or a layer of it, reads what the pass drew there)
 static inline int rt_id_same(const rt_id *a, const rt_id *b) { return a->ser == b->ser || (a->pool && a->pool == b->pool && a->off < b->end && b->off < a->end); }
 static int g_mem_since;      // one of those passes wrote memory from a shader, or an attachment that lies in a buffer
+// Whether the late wait is reached in real loads (read on the power line): [0] pass ends that left Object|Mesh to a later wait, [1] task / mesh draws in such a pass that went
+//   without one, then the waits by why: [2] memory written, [3] samples an attachment (same serial), [4] samples one only through overlapping storage, [5] anything else (too many attachments,
+//   a texture reached another way)
+static uint64_t g_mesh_wait[6];
+void nvn_be_mesh_wait_stats(uint64_t s[6]) { for (int i = 0; i < 6; i++) s[i] = g_mesh_wait[i]; }
 static int g_pass_relaxed, g_pass_buf_rt;   // the open draw pass: began without the full consumer barrier; has an attachment that lies in a buffer (readable as memory too)
 static void rt_since_add(const tex_t *t) {
     const rt_id id = rt_id_of(t);
@@ -2524,6 +2529,7 @@ static inline void enc_r_end_pass(id e) {
     if (@available(macOS 26.0, iOS 26.0, *)) {
         // Order prior draw-pass writes before subsequent Object/Mesh stages too: task/mesh pipelines can sample render targets or read buffers without a non-fragment NVN barrier; Vertex stays excluded so vertex work can still overlap the previous pass's fragments.
         [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageObject | MTLStageMesh | MTLStageVertex | MTLStageFragment beforeQueueStages:(late ? 0 : MTLStageObject | MTLStageMesh) | MTLStageFragment | MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+        if (late) g_mesh_wait[0]++;
     }
     [e endEncoding]; main_barrier_reset(); g_last_end_relaxed = 1;
 }
