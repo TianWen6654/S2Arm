@@ -93,13 +93,13 @@ MUT = (lambda I,S,B,R:[
 ('加保护没落地的页不推解析代号',B,'        if (!armed && !s->untracked) ep_bump();','        if (0) ep_bump();'),
 ('拷贝前不证只读',B,'        const int ok = span && nvn_dirty_page_armed(','        const int ok = 1 || nvn_dirty_page_armed('),
 ('事后凭 page_armed 清旧位',B,'else if (armed && !marked) stale_clear_range(m, i, j);','else for (uint64_t k = i; k <= j; k++) if (armed || nvn_dirty_page_armed(s->span, (const void *)(s->page0 + ((uintptr_t)k << s->page_shift)))) stale_clear(m, k);'),
-(IB_MUT,'graphics/nvn/replay/rp_draw.c','!g_ib_c.ok || rp_tex_clear_active ||','!g_ib_c.ok ||'),
+(IB_MUT,'graphics/nvn/replay/rp_draw.c','!g_ib_c.ok || tex_clear_parked() ||','!g_ib_c.ok ||'),
 # 证书拒因里「未证只读 / 本段在别名包络内 / 读范围记不全 / 解析失败」是纵深防御：分别已由解析代号（sync_cpu_run 推）、别名发布序号与提交内置旧、
 #   只多录有序拷贝、解析失败跳过这一笔覆盖，单独拿掉观察不到，不列负对照
 # 贴图段的跨绘制贴图清除门同理：tbuf_prepare 经 rp_buf_resolve 先落清除，贴图沿用本身已要求视图未变，单独拿掉观察不到
 ('证书：close 不看证书',I,'p->ok = p->n <= SM_NB && cert && ','p->ok = p->n <= SM_NB && '),
 ('证书：close 不核 open/close 代号',I,' && cert && sm_env_stable(&g_sm_open[s], &e1);',' && cert;'),
-('段：命中不看跨绘制贴图清除',I,'pg->vac || g_layer_iter || rp_tex_clear_active ? SMW_ENV','pg->vac || g_layer_iter ? SMW_ENV'),
+('段：命中不看跨绘制贴图清除',I,'pg->vac || g_layer_iter || tex_clear_parked() ? SMW_ENV','pg->vac || g_layer_iter ? SMW_ENV'),
 ('段：命中不双读',I,'if (w == SMW_SAME) { const struct sm_env again = sm_env_now(c); g_sm_pre[s] = again; if (!sm_env_stable(&now, &again)) w = SMW_ENV; }',''),
 ('证书：不拒 GPU 写 / 落地',B,': s->ngw || s->landing ? RP_CERT_GW',': 0 ? RP_CERT_GW'),
 ('证书：不拒本池作别名后备',B,'(!alias_outside(addr, len) || mirror_has_alias(s)) ? RP_CERT_ALIAS','(!alias_outside(addr, len)) ? RP_CERT_ALIAS'),
