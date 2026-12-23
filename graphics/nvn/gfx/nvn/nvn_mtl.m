@@ -2488,15 +2488,16 @@ static inline int mesh_wait_late(void) { static int on = -1; if (on < 0) { const
 #endif
 // Attachments of the draw passes since the last full consumer barrier; g_rt_since_n 65: more than fit. With the storage's start, not the serial alone: texture objects over one storage share
 //   a Metal texture (alias_key_of, srgb_twins), so a stage can sample through B what a pass drew through A
-typedef struct { uint64_t ser; const void *pool; int64_t off; } rt_id;
+typedef struct { uint64_t ser; const void *pool; int64_t off, end; } rt_id;   // end: the storage's end in the pool (off + size)
 static rt_id g_rt_since[64]; static int g_rt_since_n;
-static inline rt_id rt_id_of(const tex_t *t) { return (rt_id){t->serial, t->pool, t->off}; }
-static inline int rt_id_same(const rt_id *a, const rt_id *b) { return a->ser == b->ser || (a->pool && a->pool == b->pool && a->off == b->off); }
+static inline rt_id rt_id_of(const tex_t *t) { return (rt_id){t->serial, t->pool, t->off, t->off + (int64_t)(t->L.size ? t->L.size : 1)}; }
+// One attachment: the same serial, or storage that overlaps in the same pool (an object over part of a target's storage, a mip or a layer of it, reads what the pass drew there)
+static inline int rt_id_same(const rt_id *a, const rt_id *b) { return a->ser == b->ser || (a->pool && a->pool == b->pool && a->off < b->end && b->off < a->end); }
 static int g_mem_since;      // one of those passes wrote memory from a shader, or an attachment that lies in a buffer
 static int g_pass_relaxed, g_pass_buf_rt;   // the open draw pass: began without the full consumer barrier; has an attachment that lies in a buffer (readable as memory too)
 static void rt_since_add(const tex_t *t) {
     const rt_id id = rt_id_of(t);
-    for (int i = 0; i < g_rt_since_n && i < 64; i++) if (rt_id_same(&g_rt_since[i], &id)) return;
+    for (int i = 0; i < g_rt_since_n && i < 64; i++) if (g_rt_since[i].ser == id.ser && g_rt_since[i].pool == id.pool && g_rt_since[i].off == id.off && g_rt_since[i].end == id.end) return;   // only the same one: an overlapping one keeps its own range
     if (g_rt_since_n < 64) g_rt_since[g_rt_since_n] = id;
     if (g_rt_since_n <= 64) g_rt_since_n++;
 }

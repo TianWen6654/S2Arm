@@ -263,6 +263,13 @@ int main(int argc,char **argv) {
                         TestBarSpy *w=[TestBarSpy new]; mesh_wait_before(w,nil,ms);
                         CHECK(w.called==(unsigned)(mesh_wait_late() && i<2),i==0?"samples the attachment itself: waits":i==1?"samples the attachment through another texture object over its storage: waits":"samples another storage of the same pool: no wait");
                     }
+                    // Objects over part of the attachment's storage start at another offset (a mip or a layer of it, another view): they read what the pass drew there; right after its end they do not
+                    for(int i=0;i<2;i++) {
+                        tex_t part={.serial=nvn_new_serial(),.pool=pool,.off=i?o[0].off+(int64_t)o[0].L.size:o[0].off+(int64_t)o[0].L.size/2}; part.L.size=o[0].L.size;
+                        g_treg[5].t=part; g_pass_relaxed=1; g_mem_since=0; g_rt_since_n=0; rt_since_add(&o[0]);
+                        TestBarSpy *w=[TestBarSpy new]; mesh_wait_before(w,nil,ms);
+                        CHECK(w.called==(unsigned)(mesh_wait_late() && !i),i?"samples an object right after the attachment's storage: no wait":"samples an object over part of the attachment's storage at another offset: waits");
+                    }
                     g_ntreg=0; free(g_treg); g_treg=NULL; S.img[0][3]=0; g_rt_since_n=g_mem_since=g_pass_relaxed=0; free(ms->rf.b); ms->rf.b=NULL; ms->rf.nb=0;
                 }
             }
