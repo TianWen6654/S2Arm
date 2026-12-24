@@ -192,7 +192,8 @@ static xq_state *xq_state_save(xq_state *x) {
     x->active = g_rc_active;
     x->counting = g_occ_counting;
     x->np = g_rc_npend;
-    if (x->np) memcpy(x->pend, g_rc_pend, (size_t)x->np * sizeof *x->pend);
+    // 本编译单元可能从不登记时间戳报告（g_rc_pend 一直是 NULL、np 一直是 0）：带上指针判断，GCC 加固检查才不会判 memcpy 收到空指针。
+    if (x->np && g_rc_pend) memcpy(x->pend, g_rc_pend, (size_t)x->np * sizeof *x->pend);
     return x;
 }
 static void xq_state_load(const xq_state *x) {
@@ -206,7 +207,7 @@ static void xq_state_load(const xq_state *x) {
     g_occ_counting = x->counting;
     // pend 的底层数组只扩不缩，容量至少是保存这份快照时的长度。
     g_rc_npend = x->np;
-    if (x->np) memcpy(g_rc_pend, x->pend, (size_t)x->np * sizeof *x->pend);
+    if (x->np && g_rc_pend) memcpy(g_rc_pend, x->pend, (size_t)x->np * sizeof *x->pend);
 }
 static xq *xq_get(void *q) {
     xq *e = xq_find(q);
