@@ -11766,5 +11766,9 @@
  {
   "source": "包已经生成、能装上，但这款游戏的着色器没能编出来，装上后画面可能是黑屏（声音照常）。请导出诊断附上反馈给我们，修好后重新出包。",
   "en": "The package was created and can be installed, but this game's shaders could not be built, so the screen may stay black after you install it (sound still plays). Please export a diagnostic report and send it to us; once it is fixed, export the game again."
+ },
+ {
+  "source": "此版本没有可用的社区满屏补丁。可选通用满屏，重启游戏后生效。",
+  "en": "This version has no community full screen patch. Select Built-in and restart the game."
  }
 ]
