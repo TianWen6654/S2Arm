@@ -773,6 +773,6 @@ int main(void) {
     t_worker();
     t_late();
     CHECK(!nvn_be_shutdown_session());
-    printf("t_rp_xqueue: %d checks, %d failures\n", g_checks, g_fail);
+    printf("%s t_rp_xqueue：%d 项检查，%d 项不通\n", g_fail ? "✗" : "✓", g_checks, g_fail);
     return g_fail != 0;
 }
