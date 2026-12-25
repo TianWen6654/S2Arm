@@ -27,6 +27,12 @@
 #include "s2a_qos.h"   // 全进程线程调度档一张表
 #include "s2a_wg_guard.h"   // 帧间隔工作组按读数进 / 退组的判定
 #include <os/workgroup.h>
+#include "s2a_wg_objc.h"   // 帧间隔工作组系统调用外壳（@try/@catch 捕 ObjC 异常，D-5EAP）：纯 C 的本文件弱引用，下面逐个登记
+// 弱链接[host]：s2a_wg_make（ios/wg_objc.m 只在 Apple 壳里；Mac 原生宿主与原生单测不链 ios/*.m，取不到就按 wg_on 判空关功能）
+// 弱链接[host]：s2a_wg_join
+// 弱链接[host]：s2a_wg_leave
+// 弱链接[host]：s2a_wg_interval_start
+// 弱链接[host]：s2a_wg_interval_finish
 #endif
 #include <dlfcn.h>
 #include "s2a_mono_wait.h"   // 带超时的等待按单调钟算截止（墙钟被校时会跳）：苹果与安卓都用（thread_android.inc 的停世界等待）
@@ -1328,11 +1334,9 @@ static int wg_on(void) {
     if (!g_wg_mode) { LOG("帧间隔工作组：关（S2A_WORKGROUP=%s）", e); return 0; }
     const char *pm = getenv("S2A_WG_PERIOD_MS"); double ms = pm ? atof(pm) : 0;
     mach_timebase_info(&g_wg_tb); g_wg_period = ms > 0 ? (uint64_t)(ms * 1e6 * g_wg_tb.denom / g_wg_tb.numer) : 0;
-    void *h = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_LAZY);
-    typedef os_workgroup_interval_t (*mk_t)(const char *, os_clockid_t, os_workgroup_attr_t);
-    mk_t mk = h ? (mk_t)dlsym(h, "AudioWorkIntervalCreate") : NULL;
-    g_wg = mk ? mk("s2a.frame", OS_CLOCK_MACH_ABSOLUTE_TIME, NULL) : NULL;
-    if (!g_wg) { LOG("【红】帧间隔工作组：AudioWorkIntervalCreate %s，本功能关", mk ? "返回空" : "找不到"); return 0; }
+    if (!s2a_wg_make) { LOG("帧间隔工作组：系统调用外壳未链接（Mac 原生宿主 / 单测），本功能关"); return 0; }
+    g_wg = s2a_wg_make("s2a.frame");   // 外壳内 @try/@catch 建工作组：抛异常 / 找不到 / 返回空都已记红日志、返回 NULL
+    if (!g_wg) return 0;
     atomic_store(&g_wg_want, g_wg_mode != 4);
     g_wg_state = 1; LOG("帧间隔工作组：开（%s：%s，帧周期 %s）", e, g_wg_mode == 1 ? "出图 / 主线程 / 提交 / 编码 / 拷贝 / 上屏常在组" : g_wg_mode == 2 ? "只有出图线程" : g_wg_mode == 3 ? "出图 / 编码 / 拷贝 / 上屏 + 全部游戏线程常在组" :
         "按读数进组：出图 / 主线程 / 提交 / 编码 / 拷贝 / 上屏，被挪下性能核且帧赶不上时进、帧稳住 3 窗退", g_wg_period ? pm : "跟标称帧率"); return 1;
@@ -1340,15 +1344,15 @@ static int wg_on(void) {
 static __thread os_workgroup_join_token_s t_wg_tok;   // 本线程加入时拿的令牌：离开必须由同一线程用同一令牌（os_workgroup_leave）
 static void wg_join_self(const char *who) {
     if (t_wg_joined || !wg_on()) return;
-    int rc = os_workgroup_join((os_workgroup_t)g_wg, &t_wg_tok);
+    int rc = s2a_wg_join((os_workgroup_t)g_wg, &t_wg_tok);   // 外壳 @try/@catch：抛异常时返回非 0（已记红日志），按加入失败处理
     t_wg_joined = rc == 0 ? 1 : -1;
     if (rc) LOG("【红】帧间隔工作组：%s 加入失败 rc=%d", who, rc); else if (g_wg_mode != 4) LOG("帧间隔工作组：%s 已加入", who);   // 4 档进退组由 s2a_wg_window 打一行汇总
 }
 static void wg_leave_self(void) {
     if (t_wg_joined != 1) { t_wg_joined = -1; return; }
-    os_workgroup_leave((os_workgroup_t)g_wg, &t_wg_tok); t_wg_joined = -1;   // -1：不再重新加入（线程正在退出）
+    s2a_wg_leave((os_workgroup_t)g_wg, &t_wg_tok); t_wg_joined = -1;   // -1：不再重新加入（线程正在退出）
 }
-static void wg_leave_live(void) { if (t_wg_joined == 1) { os_workgroup_leave((os_workgroup_t)g_wg, &t_wg_tok); t_wg_joined = 0; } }   // 退组、之后还能再进（4 档）
+static void wg_leave_live(void) { if (t_wg_joined == 1) { s2a_wg_leave((os_workgroup_t)g_wg, &t_wg_tok); t_wg_joined = 0; } }   // 退组、之后还能再进（4 档）
 // 成员线程在自己的循环里调（直连层编码 / 拷贝 / 上屏 / 提交线程，游戏主线程在线程类系统调用入口）：按 g_wg_want 进 / 退组。快路径只读两个变量
 void s2a_wg_member_tick(const char *who) {
     if (g_wg_state < 0 || t_wg_joined < 0) return;
@@ -1366,12 +1370,12 @@ void s2a_wg_frame(int fps) {
     static uint64_t last; if (last) { atomic_fetch_add_explicit(&g_wg_frames, 1, memory_order_relaxed); if ((now - last) * 2 > per * 3) atomic_fetch_add_explicit(&g_wg_slow, 1, memory_order_relaxed); } last = now;
     static int started;
     if (!atomic_load_explicit(&g_wg_want, memory_order_relaxed)) {   // 4 档不在组里：收掉在跑的间隔再退组
-        if (t_wg_joined == 1) { if (started) os_workgroup_interval_finish(g_wg, NULL); started = 0; wg_leave_live(); }
+        if (t_wg_joined == 1) { if (started) s2a_wg_interval_finish(g_wg); started = 0; wg_leave_live(); }
         return; }
     if (!t_wg_joined) wg_join_self("渲染线程");
     if (t_wg_joined < 0) return;
-    if (started) { int frc = os_workgroup_interval_finish(g_wg, NULL); if (frc) { static int n; if (!n++) LOG("【红】帧间隔工作组：interval_finish rc=%d", frc); } }
-    int rc = os_workgroup_interval_start(g_wg, now, now + per, NULL);
+    if (started) { int frc = s2a_wg_interval_finish(g_wg); if (frc) { static int n; if (!n++) LOG("【红】帧间隔工作组：interval_finish rc=%d", frc); } }
+    int rc = s2a_wg_interval_start(g_wg, now, now + per);
     if (rc) { LOG("【红】帧间隔工作组：interval_start rc=%d，本功能关", rc); g_wg_state = -1; return; }
     started = 1;
 }
