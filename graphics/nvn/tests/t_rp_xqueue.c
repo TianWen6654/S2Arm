@@ -362,6 +362,35 @@ static void t_signal_wakes_waiter(void) {
     fake_complete(NVN_GPU_DONE_OK);
     sync_unreg(s);
 }
+// 兜底：游戏打完信号后直接读事件内存空转（不调 nvnEventGetValue、不提交），等停住队列里 GPU 写的事件。
+//   上屏线程的 present（nvn_be_xq_flush）必须把信号后已满足的队列放行，空转才出得来。没兜底就一直空转（单测 30 秒超时红）
+struct spinner { volatile uint32_t *gate, *mark; _Atomic int signaled, done; };
+static void *spin_poll(void *arg) {
+    struct spinner *p = arg;
+    signal_only(p->gate, 1);
+    atomic_store(&p->signaled, 1);
+    while (!__atomic_load_n(p->mark, __ATOMIC_SEQ_CST)) sched_yield();
+    atomic_store(&p->done, 1);
+    return NULL;
+}
+static void t_signal_spin_present(void) {
+    stream a = {0};
+    volatile uint32_t gate = 0, mark = 0;
+    event(&a, &gate, NVN_EV_WAIT, 1); event(&a, &mark, 0, 1); end(&a);
+    submit(&qa, &a);
+    CHECK(nvn_be_xq_any());
+    struct spinner p = {.gate = &gate, .mark = &mark};
+    pthread_t th;
+    CHECK(!pthread_create(&th, NULL, spin_poll, &p));
+    while (!atomic_load(&p.signaled)) sched_yield();
+    const int parked_before = nvn_be_xq_any();
+    nvn_be_xq_flush(&qc, "a present on it");   // 上屏线程上屏别的队列
+    fake_complete(NVN_GPU_DONE_OK);
+    CHECK(!pthread_join(th, NULL));
+    printf("XQ signal then spin on memory: parked before present %d (expect 1), released by present %d (expect 1), mark %u (expect 1)\n",
+           parked_before, atomic_load(&p.done), mark);
+    CHECK(parked_before && atomic_load(&p.done) && mark == 1 && !nvn_be_xq_any());
+}
 static void t_recorded(int queued) {
     volatile uint32_t gate = 0, mark = 0;
     stream a = {0}, second = {0}, call = {0}, jump = {0};
@@ -847,6 +876,7 @@ int main(void) {
     t_signal_deferred();
     t_signal_syncwait();
     t_signal_wakes_waiter();
+    t_signal_spin_present();
     CHECK(!nvn_be_shutdown_session());
     printf("%s t_rp_xqueue：%d 项检查，%d 项不通\n", g_fail ? "✗" : "✓", g_checks, g_fail);
     return g_fail != 0;
