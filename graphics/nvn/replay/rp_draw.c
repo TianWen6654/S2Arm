@@ -4237,7 +4237,7 @@ compared_textures:
             g_skips++; g_pipe = NULL; goto draw_done;
         }
         if (pf_have) rp_pfail_ok(&pfk);
-        if (pm_on) rp_pm_put(pme, &pmk, pmh, np);
+        if (pm_on) rp_pm_put(&g_pm, pme, &pmk, pmh, np);
         }
         g_pipe = np; g_pipe_cmd = c; g_pipe_seg = seg_serial;
         R->pipe_late_depth = (uint8_t)late_depth;

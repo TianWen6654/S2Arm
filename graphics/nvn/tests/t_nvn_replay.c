@@ -13157,6 +13157,25 @@ static void t_pipe_memo(void) {
     m = d; m.st[0].nspec = RP_PM_SPEC_MAX; CHECK(!rp_pm_key_of(&m, &k1, &h1));   // 合计 5 条 > 4：不进表
     printf("PIPE_MEMO key: tail bytes %zu, flips giving same key %d (expect 0)\n", sizeof d - offsetof(nvn_gpu_pipe_desc, cfmt), same_tail);
     CHECK(same_tail == 0);
+    // ⑥ 同组撞格：三把不同的键，散列值手定成同一组（低 8 位相同，直接映射时也是同一格），不靠地址布局碰运气。
+    //   期望按「两路、未命中换较久没用的」直接数：A 缺 B 缺 A 中 B 中 A 中（最近用 A）C 缺（换掉 B）A 中 B 缺 → 缺 4 中 4、C 进来后 A 还在
+    static struct rp_pm tm; static struct nvn_gpu_pipe_s tp[3]; rp_pm_clear(&tm);
+    struct rp_pm_key ka, kb, kc; uint64_t hx = 0;
+    nvn_gpu_pipe_desc da = d, db = d, dc = d; db.prim = 5; dc.prim = 6;
+    CHECK(rp_pm_key_of(&da, &ka, &hx) && rp_pm_key_of(&db, &kb, &hx) && rp_pm_key_of(&dc, &kc, &hx));
+    const struct { const struct rp_pm_key *k; uint64_t h; nvn_gpu_pipe p; } ks[3] = {
+        {&ka, 0x105, &tp[0]}, {&kb, 0x205, &tp[1]}, {&kc, 0x305, &tp[2]}};
+    const int seq[8] = {0, 1, 0, 1, 0, 2, 0, 1};
+    int miss = 0, wrong = 0, a_after_c = 0;
+    for (int i = 0; i < 8; i++) {
+        struct rp_pm_ent *e = NULL;
+        nvn_gpu_pipe got = rp_pm_get(&tm, ks[seq[i]].k, ks[seq[i]].h, &e);
+        if (!got) { miss++; rp_pm_put(&tm, e, ks[seq[i]].k, ks[seq[i]].h, ks[seq[i]].p); }
+        else if (got != ks[seq[i]].p) wrong++;
+        if (i == 6) a_after_c = got != NULL;
+    }
+    printf("PIPE_MEMO same set: misses %d (expect 4), wrong handle %d (expect 0), A kept after C %d (expect 1)\n", miss, wrong, a_after_c);
+    CHECK(miss == 4 && wrong == 0 && a_after_c == 1);
 }
 static void t_pipe_fail_table(void) {
     const char *reason; uint64_t fails, cached; char sum[1024];
