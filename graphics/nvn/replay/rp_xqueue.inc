@@ -6,6 +6,11 @@
 // 事件写仍归 sub_done。交后端后 post 表不再扩容，按提交顺序串起有事件的段，
 // 不再复制一份有容量上限的在途表。写回和推进游标在同一把锁下，ADD 不会算两遍。
 static pthread_mutex_t g_ev_mu = PTHREAD_MUTEX_INITIALIZER;
+// 停靠读数（只计数、不改行为）：停了几次、停着时又排进几笔提交、由谁恢复（提交线程回放时 / 提交以外：CPU 发信号、SyncWait 超时、Finish、上屏）、
+// 停了多久、强制放行几次。每 300 帧一行累计值，0 也打。队列操作都持 HLE 提交锁，计数不另加锁。
+static uint64_t g_xqs_park, g_xqs_queued, g_xqs_res_sub, g_xqs_res_out, g_xqs_parked_ns, g_xqs_forced, g_xqs_last_frame;
+static int g_xqs_in_submit;
+static _Atomic uint64_t g_xqs_owed_waits, g_xqs_owed_wait_ns;   // SyncWait 在 CPU 上等欠着的栅栏（不持提交锁，原子计）
 static struct sub *g_ev_head, *g_ev_tail;
 
 // 来源仅用于判断直接回放能否短等 CPU、以及放行诊断。录到信号不等于提交了信号。
@@ -113,6 +118,7 @@ static void ev_release(xq_wait w, const char *why, int direct) {
     pthread_mutex_unlock(&g_ev_mu);
     rp_rw_scope(-1);
     if (ready) return;
+    g_xqs_forced++;
     char msg[320];
     snprintf(msg, sizeof msg, "跨队列等待未满足，强制放行：%s (event=%p mode=%u value=%u cpu=%d gpu=%d)",
              why, (void *)w.val, w.mode, w.v, !!(source & EV_CPU), !!(source & EV_GPU));
@@ -146,7 +152,7 @@ typedef struct xq_work {
     uint64_t ticket, through;   // 重新停靠保留原提交的编号。QueueWaitSync 只等到指定栅栏
     fsync_t point;             // 命令内栅栏在同一提交再次停靠前就可能发布
     xq_fence *fences;
-    uint64_t since;
+    uint64_t since, t0;   // t0：建项时刻（停靠读数：恢复时累计停了多久）
     volatile uint32_t **sig;
     unsigned nsig, sig_cap;
     int n;
@@ -238,6 +244,7 @@ int nvn_be_xq_any(void) {
 static xq_work *xq_work_new(int n) {
     xq_work *w = xq_alloc(sizeof *w + (size_t)n * sizeof *w->h);
     w->since = g_xq_subs;
+    w->t0 = mono_now_ns();
     w->ticket = ++g_xq_ticket;
     w->n = n;
     return w;
@@ -332,6 +339,8 @@ int nvn_be_xq_owed_wait(const void *s, uint64_t ns) {
     }
     int released = !o || o->gen != gen;
     pthread_mutex_unlock(&g_xq_mu);
+    atomic_fetch_add_explicit(&g_xqs_owed_waits, 1, memory_order_relaxed);
+    { const uint64_t t = mono_now_ns(); if (t > now) atomic_fetch_add_explicit(&g_xqs_owed_wait_ns, t - now, memory_order_relaxed); }
     return released;
 }
 
@@ -538,6 +547,7 @@ static int xq_park(const uint8_t *next, xq_wait wait, void *owner, const sync_t 
     if (g_xq_cur->work) w->ticket = g_xq_cur->work->ticket;
     xq_register(g_xq_cur->q, w, g_xq_cur->work);
     g_xq_cur->park = w;
+    g_xqs_park++;
     return 1;
 }
 
@@ -577,6 +587,8 @@ static void xq_run(void *q, const uint64_t *h, int n, xq_work *work) {
 static void xq_resume(xq *e) {
     g_xq_graph_dirty = 1;
     xq_work *w = e->head;
+    if (g_xqs_in_submit) g_xqs_res_sub++; else g_xqs_res_out++;
+    { const uint64_t now = mono_now_ns(); if (now > w->t0) g_xqs_parked_ns += now - w->t0; }
     e->head = w->next;
     if (!e->head) e->tail = NULL;
     if (w->through && !w->n) {   // QueueWaitSync 只有依赖，命令缓冲内的等待还有余流要执行
@@ -646,6 +658,7 @@ static void xq_reset(void) {
     free(g_xq_outer); g_xq_outer = NULL;
     g_xq_graph_dirty = 0;
     g_xq_ticket = g_xq_subs = 0;
+    g_xqs_park = g_xqs_queued = g_xqs_res_sub = g_xqs_res_out = g_xqs_parked_ns = g_xqs_forced = g_xqs_last_frame = 0;
     g_xq_cur = NULL;
     pthread_mutex_lock(&g_ev_mu);
     for (struct sub *s = g_ev_head; s; s = s->ev_next) s->ev_live = 0;
@@ -654,10 +667,31 @@ static void xq_reset(void) {
     pthread_mutex_unlock(&g_ev_mu);
 }
 
+static void xq_submit_body(void *q, const uint64_t *h, int n);
+static void xq_stats_note(void) {
+    const uint64_t f = rp_frame();
+    if (f / 300 == g_xqs_last_frame / 300) return;
+    g_xqs_last_frame = f;
+    char b[320];
+    snprintf(b, sizeof b, "cross-queue up to frame %llu: parks %llu, submissions queued behind a park %llu, resumed while submitting %llu / outside a submission %llu, "
+             "%.1f ms parked in all, forced releases %llu; CPU waits on owed fences %llu, %.1f ms",
+             (unsigned long long)f, (unsigned long long)g_xqs_park, (unsigned long long)g_xqs_queued, (unsigned long long)g_xqs_res_sub,
+             (unsigned long long)g_xqs_res_out, (double)g_xqs_parked_ns / 1e6, (unsigned long long)g_xqs_forced,
+             (unsigned long long)atomic_load_explicit(&g_xqs_owed_waits, memory_order_relaxed),
+             (double)atomic_load_explicit(&g_xqs_owed_wait_ns, memory_order_relaxed) / 1e6);
+    nvn_plat_log(NVN_PLAT_LOG_INFO, "xqueue", b);
+}
 static void xq_submit(void *q, const uint64_t *h, int n) {
+    g_xqs_in_submit = 1;
+    xq_submit_body(q, h, n);
+    g_xqs_in_submit = 0;
+    xq_stats_note();
+}
+static void xq_submit_body(void *q, const uint64_t *h, int n) {
     g_xq_subs++;
     xq *e = xq_find(q);
     if (e) {
+        g_xqs_queued++;
         xq_work *w = xq_work_new(n);
         if (n) memcpy(w->h, h, (size_t)n * sizeof *h);
         xq_scan(w);
