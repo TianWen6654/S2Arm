@@ -23,6 +23,10 @@ MUTATIONS = (
      "Stop during size shortcut"),
     ("plc_capture_locked(job, job->midrun)", "plc_capture_locked(job, 1)", "Stop rewrites same-size tail"),
     ("if (!plcw_live_locked(job)) continue;", "", "stale writer never touches new cache"),
+    ("(void)(plc_delta_on() ? plcd_start_locked(0) : plcw_start_locked(1));\n    pthread_mutex_unlock(&g_plc_mu);\n",
+     "(void)(plc_delta_on() ? plcd_start_locked(0) : plcw_start_locked(1));\n    pthread_mutex_unlock(&g_plc_mu);\n"
+     "    while (__atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE) & PLCW_BUSY)\n        nanosleep(&(struct timespec){0, 1000000}, NULL);\n",
+     "plc_created returns while capture is held"),
 )
 
 
