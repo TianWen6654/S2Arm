@@ -22,16 +22,25 @@ static int held_write(const char *, const uint8_t[16], const void *, size_t, int
 static int failures;
 #define CHECK(test, msg) do { if (!(test)) { puts("FAIL: " msg); failures++; } } while (0)
 enum { QUERY = 1, COPY, WRITE };
-static atomic_int hold, entered, destroyed, after_destroy, caller_gets, queries, copies;
+static atomic_int hold, entered, destroyed, after_destroy, caller_gets, queries, copies, park_expired;
 static pthread_t caller;
 static size_t bytes = 96;
 static unsigned char tail = 1;
 static int slow = 1, fail_get;
 
+// 写者停在检查点，等主线程放行。调用方若在等写者，主线程永远放不了行：停满 10 秒记一笔再走，
+// 把「调用方被写者卡住」变成断言而不是挂死（正常路径主线程在毫秒内放行，碰不到这个上限）。
 static void pause_at(int point) {
     if (atomic_load(&hold) != point) return;
     atomic_store(&entered, point);
-    while (atomic_load(&hold)) plc_pause();
+    for (int ms = 0; atomic_load(&hold); ms++) {
+        if (ms >= 10000) {
+            atomic_store(&park_expired, 1);
+            atomic_store(&hold, 0);
+            break;
+        }
+        plc_pause();
+    }
 }
 
 static void wait_at(int point) {
@@ -107,25 +116,35 @@ static int saved(uint64_t generation) {
     return ok;
 }
 
+// 写者停在取数入口时调用方已经返回 = 派发不等写者；不按墙钟判，负载高时建线程本身就会超过几毫秒。
+static void dispatch_returns_while_held(int kick, int *kicked) {
+    atomic_store(&hold, QUERY);
+    if (kick) *kicked = nvn_gpu_vk_pipe_cache_kick();
+    else plc_created();
+    int returned_before_release = !atomic_load(&park_expired);
+    wait_at(QUERY);
+    atomic_store(&hold, 0);
+    if (kick) CHECK(returned_before_release, "kick returns while capture is held");
+    else CHECK(returned_before_release, "plc_created returns while capture is held");
+    if (!returned_before_release) {
+        printf("%d failure(s)\n", failures);
+        exit(1);
+    }
+}
+
 static void slow_capture(void) {
     uint64_t sf[NVN_SF_N];
-    uint64_t t = now_ns();
-    plc_created();
-    uint64_t created_ns = now_ns() - t;
+    int kicked = 0;
+    dispatch_returns_while_held(0, NULL);
     idle();
     CHECK(saved(1), "created saved the first blob");
     bytes++;
     plc_created();
     CHECK(!__atomic_load_n(&g_plcw_busy, __ATOMIC_ACQUIRE) && copies == 1, "every_ms throttles created");
-    t = now_ns();
-    int kicked = nvn_gpu_vk_pipe_cache_kick();
-    uint64_t kick_ns = now_ns() - t;
+    dispatch_returns_while_held(1, &kicked);
     idle();
     nvn_vk_slowframe_counters(sf);
-    printf("plc_created %.3f ms, kick %.3f ms, caller gets %d, capture %.3f ms\n",
-           created_ns / 1e6, kick_ns / 1e6, atomic_load(&caller_gets), sf[NVN_SF_PLC_GET_NS] / 1e6);
-    CHECK(created_ns < 5000000, "plc_created < 5 ms");
-    CHECK(kick_ns < 5000000, "kick < 5 ms");
+    printf("caller gets %d, capture %.3f ms\n", atomic_load(&caller_gets), sf[NVN_SF_PLC_GET_NS] / 1e6);
     CHECK(!caller_gets && queries == 2 && copies == 2, "both size and data off caller");
     CHECK(kicked && saved(2) && !nvn_gpu_vk_pipe_cache_kick(), "kick saves once");
     CHECK(sf[NVN_SF_PLC_GET_NS] >= 80000000 && sf[NVN_SF_PLC_SAVES] == 2 &&
