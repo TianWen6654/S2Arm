@@ -26,7 +26,7 @@ static void dq_raw_free_memory(VkDevice d, VkDeviceMemory m, const VkAllocationC
     frees++;
 }
 static int64_t billed;
-static void ma_sparse_delta(uint32_t bucket, int delta) { (void)bucket; billed += delta; }
+static void ma_sparse_delta(uint32_t bucket, int64_t delta) { (void)bucket; billed += delta; }
 static int fail_bind, trace;
 static VkResult dq_raw_queue_submit(VkQueue q, uint32_t n, const VkSubmitInfo *si, VkFence f) {
     (void)q;
