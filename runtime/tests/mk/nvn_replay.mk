@@ -26,8 +26,15 @@ native-test-nvn_sparse_core:
 	python3 graphics/nvn/tests/sparse_core_mutation_test.py -- $(NVN_SPARSE_CORE_CC)
 TEST_TARGETS += native-test-nvn_sparse_core
 
+# 纯 C 替身不链 Apple 壳。直接编译 HLE 入口函数体，避免夹具自行实现发布 / 欠账判定。
+.PHONY: native-test-rp_xqueue
+native-test-rp_xqueue:
+	@mkdir -p $(BUILD)/tests
+	awk '/^NVN\(nvn(QueueWaitSync|SyncWait|SyncFinalize|QueueFinalize),/{body=1} body{print} /^}|^NVN\(.*}$$/{body=0}' graphics/nvn/gfx/nvn/hle_nvn.c > $(BUILD)/tests/rp_xqueue_hle.inc
+	$(CC) $(CFLAGS) $(NVN_REPLAY_TEST_FLAGS) -DS2A_RP_PREFIX_TEST -I$(BUILD)/tests -o $(BUILD)/tests/t_rp_xqueue graphics/nvn/tests/t_rp_xqueue.c graphics/nvn/tests/nvn_clear_view_unused.c $(NVN_REPLAY_CORE) $(NVN_REPLAY_WEAK) -lm
+	timeout 30 $(BUILD)/tests/t_rp_xqueue
 .PHONY: native-test-nvn_replay
-native-test-nvn_replay:
+native-test-nvn_replay: native-test-rp_xqueue
 	@mkdir -p $(BUILD)/tests
 	$(CC) $(CFLAGS) $(NVN_REPLAY_TEST_FLAGS) -o $(BUILD)/tests/t_nvn_replay $(NVN_REPLAY_TEST_SRC) $(NVN_REPLAY_WEAK) -lm
 	@bad=$$($(NVN_REPLAY_SCAN) | grep -nE '\b(MTL[A-Za-z0-9_]*|CAMetal[A-Za-z]*|Vk[A-Z][A-Za-z0-9]*|VK_[A-Z0-9_]+|vk[A-Z][A-Za-z]*|ANativeWindow|AHardwareBuffer|OHNativeWindow|__system_property_get|getenv)\b|#(include|import) *[<"](Metal|QuartzCore|vulkan|android|jni|hilog)' || true); \

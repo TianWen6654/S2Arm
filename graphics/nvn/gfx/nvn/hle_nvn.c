@@ -2030,15 +2030,25 @@ uint64_t g_nvn_qws_n, g_nvn_qws_unfenced;   // 非 static：单测 t_nvn_audit15
 NVN(nvnQueueWaitSync, NVNboolean, NVNqueue *q, const NVNsync *s) {
     __atomic_fetch_add(&g_nvn_qws_n, 1, __ATOMIC_RELAXED);
     aq_sync_drain_if_deferred(s);   // 异步回放：这个同步对象的发布还挂在排队项后面时先等
+    // 欠着的栅栏会清 fenced。查欠账、登记依赖和取已发布值与提交互斥，避免其间恢复或重新围栏。
+    xq_lock();
+    void *owner = NULL;
+    if (nvn_be_xq_owed(s, &owner)) {
+        nvn_be_xq_wait_queue(q, owner, s);
+        xq_unlock();
+        return 1;
+    }
+    uint64_t fv = 0;
+    int published = sync_published((const sync_t *)s, &fv);
+    if (published && fv) nvn_be_xq2_queue_wait_sync(q, fv);
+    xq_unlock();
     // 审计 #1646 P1-23：没打栅栏的同步对象，宿主不等（单 Metal 队列，等也无从挂到 GPU 上），所以不回成功：回假、报红一次（11-07 质量线：最近约 300 份 host.log
     //   的 P1-23 探针「on a sync not fenced yet」全是 0，没有款走到这一支；不在 CPU 上阻塞等别的线程打栅栏——同一线程「先等后打」会死锁，真机上等的是 GPU）
-    if (!sync_published((const sync_t *)s, NULL)) {
+    if (!published) {
         if (__atomic_fetch_add(&g_nvn_qws_unfenced, 1, __ATOMIC_RELAXED) == 0)
             LOG("【红】[nvn] QueueWaitSync: the sync object has no fence yet; the host cannot wait for it, returns false (first case: queue %p, sync %p; audit #1646 P1-23)", (void *)q, (const void *)s);
         return 0;
     }
-    { void *owner = NULL; if (nvn_be_xq_owed(s, &owner)) { xq_lock(); nvn_be_xq_wait_queue(q, owner); xq_unlock(); } }   // 等别的队列欠着的栅栏：这条队列之后的提交排在那条队列停住的工作后面
-    { uint64_t fv = 0; if (sync_published((const sync_t *)s, &fv) && fv) { xq_lock(); nvn_be_xq2_queue_wait_sync(q, fv); xq_unlock(); } }   // two Metal queues (XQ2): a real GPU wait
     sync_ext_queue_wait((const sync_t *)s); return 1;
 }
 // ZCull data: the host does no ZCull, so there is nothing to save / restore
@@ -2063,13 +2073,20 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     uint64_t fence;
     aq_sync_drain_if_deferred(s);   // 异步回放：只在这个同步对象的发布还挂在排队项后面时等（按水位：等的是已发布的栅栏就不等排着的回放）
     { void *owner = NULL;
-      if (nvn_be_xq_owed(s, &owner)) {
+      int woke = 0;
+      for (;;) {   // 信号已到、队列还停着：在本线程放行再看还欠不欠（打信号的线程不回放，见 rp_xqueue.inc g_xq_sig）
+          if (nvn_be_xq_signal_pending() && nvn_be_xq_owed(s, &owner)) { xq_lock(); nvn_be_xq_resume_ready(); xq_unlock(); }
+          if (!nvn_be_xq_owed(s, &owner)) break;
           uint64_t first = timeout < 100000000ull ? timeout : 100000000ull;
-          if (first) atomic_fetch_add_explicit(&g_syncwait_blocks, 1, memory_order_relaxed);
-          if (!nvn_be_xq_owed_wait(s, first)) {
+          if (first && !woke) atomic_fetch_add_explicit(&g_syncwait_blocks, 1, memory_order_relaxed);
+          const int got = nvn_be_xq_owed_wait(s, first);
+          if (got == 2) { woke = 1; continue; }   // 等的时候来了信号：回去放行
+          if (!got) {
               if (timeout <= first) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
               xq_lock(); nvn_be_xq_flush(owner, "the CPU waits on a fence taken behind it (SyncWait, 100 ms)"); xq_unlock();
-          } } }
+          }
+          break;
+      } }
     if (!sync_published((const sync_t *)s, &fence)) return NVN_SYNC_WAIT_RESULT_FAILED;   // 没打过栅栏：同真机驱动回 3（见上）
     { int ext = 0; if (sync_ext_wait((const sync_t *)s, 0, &ext)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
       if (ext) { if (timeout) atomic_fetch_add_explicit(&g_syncwait_blocks, 1, memory_order_relaxed);
@@ -2097,11 +2114,14 @@ NVN(nvnEventInitialize, NVNboolean, NVNevent *e, const NVNeventBuilder *b) {
 NVN(nvnEventFinalize, void, NVNevent *e) { ((ev_t *)e)->magic = 0; }
 NVN(nvnEventGetMemoryPool, const NVNmemoryPool *, const NVNevent *e) { return (const NVNmemoryPool *)((const ev_t *)e)->pool; }
 NVN(nvnEventGetMemoryOffset, int64_t, const NVNevent *e) { return ((const ev_t *)e)->off; }
-NVN(nvnEventGetValue, uint32_t, const NVNevent *e) { return *((const ev_t *)e)->val; }
+NVN(nvnEventGetValue, uint32_t, const NVNevent *e) {   // CPU 轮询事件：先放行信号后已满足、还没人回放的队列（它们之后可能写这个事件）
+    if (nvn_be_xq_signal_pending()) { xq_lock(); nvn_be_xq_resume_ready(); xq_unlock(); }
+    return *((const ev_t *)e)->val;
+}
 static void ev_signal(const ev_t *e, int mode, uint32_t v) {   // 写后复查在等这个值的 GPU 等待（nvn_mtl.m ev_wait；安卓 nvn_be_android.c）
     if (mode == NVN_EVENT_SIGNAL_MODE_ADD) *e->val += v; else *e->val = v;
     nvn_be_event_written(e->val);
-    if (nvn_be_xq_any()) { xq_lock(); nvn_be_xq_resume_ready(); xq_unlock(); }   // 停在这个事件上的 NVN 队列（nvn_xqueue.inc）现在满足了：接着回放，不等下一次提交
+    if (nvn_be_xq_any()) nvn_be_xq_note_signal();   // 停在这个事件上的 NVN 队列现在满足了：只记一笔，回放留给下一次提交 / 冲刷点（见 rp_xqueue.inc g_xq_sig），不在打信号的线程上回放
 }
 NVN(nvnEventSignal, void, NVNevent *e, NVNeventSignalMode m, uint32_t v) { ev_signal((const ev_t *)e, m, v); }
 
@@ -2165,7 +2185,12 @@ NVN(nvnQueueGetTotalComputeMemoryUsed, size_t, NVNqueue *q) { return (size_t)((c
 NVN(nvnQueueResetMemoryUsageCounts, void, NVNqueue *q) {
     queue_t *o = (queue_t *)q; o->cmd_bytes = o->ctl_bytes = o->comp_bytes = 0;
 }
-NVN(nvnQueueFinalize, void, NVNqueue *q) { ((queue_t *)q)->magic = 0; }
+NVN(nvnQueueFinalize, void, NVNqueue *q) {
+    xq_lock();
+    nvn_be_xq_finalize(q);
+    ((queue_t *)q)->magic = 0;
+    xq_unlock();
+}
 // 审计 1101 18:00 P2-6：本层有 GPU 执行错误记录（nvnDeviceWaitForError 交出的那份）时仍按无错误回——如实上报会让轮询的游戏走进自己的出错分支，
 //   没有现场读数前不改语义，只在「有记录却报无错」时打一次红线，作为定语义的读数
 NVN(nvnQueueGetError, NVNqueueGetErrorResult, NVNqueue *q, NVNqueueErrorInfo *info) {
