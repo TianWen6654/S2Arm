@@ -6581,11 +6581,16 @@ NVN_NOPROTO(nvnWindowGetNumActiveTextures, int, const NVNwindow *w) { return ((c
 // command buffer and records every frame into it; its memory callback (main+0x9ca960) takes chunk start + used as the position the GPU has reached and frees the ring up to there when the frame's fence
 // signals. Counted per recording, the position stayed at one frame's size (about 18 KB), the ring never freed past it, and after the first 16 MB (about 15 s) the callback waited for ring space forever
 NVN(nvnCommandBufferGetCommandMemoryUsed, size_t, const NVNcommandBuffer *c) { return (size_t)__atomic_load_n(&((const cmd_t *)c)->used, __ATOMIC_RELAXED); }
-NVN(nvnCommandBufferGetControlMemoryUsed, size_t, const NVNcommandBuffer *c) { return ctl_used((const cmd_seg_t *)c); }
+// 止血：控制区不超过 4 KiB 的命令缓冲对游戏报已用 0、空余报满（0.8.3 行为），更大的照上面的模型报。按控制区大小划线，不是真机语义，真机计法定准后另一笔。
+//   一款生活模拟游戏给每个物件开一个只有 512 B 控制区的小命令缓冲，模型报给它的已用让 0.8.4 起第 36 帧帧堆耗尽、写 0x10 崩溃；
+//   全部报 0 又改了一款开放世界游戏（每帧约 45 次读已用、控制区 MB 级）的行为，尾部帧时变差，所以只对小控制区报 0。
+#define CTL_SMALL_ZERO 4096
+static size_t ctl_reported(const cmd_seg_t *b) { return ctl_capacity(b) <= CTL_SMALL_ZERO ? 0 : ctl_used(b); }
+NVN(nvnCommandBufferGetControlMemoryUsed, size_t, const NVNcommandBuffer *c) { return ctl_reported((const cmd_seg_t *)c); }
 NVN(nvnCommandBufferGetControlMemorySize, size_t, const NVNcommandBuffer *c) { return ctl_capacity((const cmd_seg_t *)c); }
 NVN(nvnCommandBufferGetControlMemoryFree, size_t, const NVNcommandBuffer *c) {
     const cmd_seg_t *b = (const cmd_seg_t *)c;
-    return ctl_capacity(b) - ctl_used(b);
+    return ctl_capacity(b) - ctl_reported(b);
 }
 // Size and free bytes of the command memory the game last added (DRAGON QUEST XI S, Unreal Engine 4.18): as in NVN, size = used + free. Size is the length the game last passed to
 //   AddCommandMemory (cmd_seg_t, stable through recording); free = size - used from one snapshot of used (device bytes, = the device cursor's room in the game's memory),
