@@ -51,6 +51,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue q, uint32_t n, const VkSubm
     return VK_ERROR_DEVICE_LOST;
 }
 
+// 稀疏堆的提交入口也引用绑定调用；本测试不建稀疏堆，走到这里就是提交路径接错了。
+#undef vkQueueBindSparse
+VKAPI_ATTR VkResult VKAPI_CALL vkQueueBindSparse(VkQueue q, uint32_t n, const VkBindSparseInfo *bi, VkFence f) {
+    fprintf(stderr, "FAIL: unexpected vkQueueBindSparse without a sparse heap\n");
+    failures++;
+    return VK_ERROR_DEVICE_LOST;
+}
+
 int main(void) {
     g.dev = &dev;
     pipe_cs.cshader = &shader;
