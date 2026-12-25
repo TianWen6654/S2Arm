@@ -150,9 +150,15 @@ static void t_nested(void) {
     pass_fresh();
 }
 
-static void cpu_signal(volatile uint32_t *val, uint32_t v) {
+// 同 hle_nvn.c ev_signal：只记一笔，不在打信号的线程上回放
+static void signal_only(volatile uint32_t *val, uint32_t v) {
     __atomic_store_n(val, v, __ATOMIC_SEQ_CST);
     nvn_be_event_written(val);
+    if (nvn_be_xq_any()) nvn_be_xq_note_signal();
+}
+// 打信号后紧接着到了一个放行点（下一次提交 / 冲刷）：顺序类用例只关心放行之后的次序
+static void cpu_signal(volatile uint32_t *val, uint32_t v) {
+    signal_only(val, v);
     if (nvn_be_xq_any()) nvn_be_xq_resume_ready();
 }
 // A1 已经恢复并排空，A2 才提交。此时调用方仍保留自己的状态，A2 只发绘制。
@@ -289,6 +295,72 @@ static void *wait_hle(void *arg) {
     w->result = h_nvnSyncWait(w->sync, 100000000);
     atomic_store(&w->done, 1);
     return NULL;
+}
+// CPU 事件信号只记一笔：打信号的线程不回放停住的队列；下一次提交（任意队列）放行。
+//   期望直接按语义数：信号后绘制数不变、还停着；空提交之后绘制 +1、不再停。
+uint64_t nvn_be_xq_sig_wakes(void);
+static void t_signal_deferred(void) {
+    pass_fresh();
+    stream a = {0}, b = {0};
+    volatile uint32_t gate = 0;
+    event(&a, &gate, NVN_EV_WAIT, 1);
+    tex_t target = mk_tex(311, 0, NVN_FORMAT_RGBA8, 64, 36, 1, 0);
+    q_env(&a); put_set_rt(&a, &target, NULL); q_draw(&a); end(&a);
+    end(&b);
+    const int draws = g_gdraws;
+    submit(&qa, &a);
+    CHECK(nvn_be_xq_any() && g_gdraws == draws);
+    signal_only(&gate, 1);
+    const int after_signal = g_gdraws, parked = nvn_be_xq_any(), pending = nvn_be_xq_signal_pending();
+    submit(&qb, &b);
+    fake_complete(NVN_GPU_DONE_OK);
+    printf("XQ signal deferred: draws after signal +%d (expect 0), parked %d (expect 1), pending %d (expect 1); after next submit +%d (expect 1), parked %d (expect 0)\n",
+           after_signal - draws, parked, pending, g_gdraws - draws, nvn_be_xq_any());
+    CHECK(after_signal == draws && parked && pending);
+    CHECK(g_gdraws == draws + 1 && !nvn_be_xq_any() && !nvn_be_xq_signal_pending());
+    pass_fresh();
+}
+// 信号已到、栅栏还欠在停住的队列上：nvnSyncWait 在调用线程放行，不进阻塞等待（不白等 100 毫秒）
+static void t_signal_syncwait(void) {
+    stream a = {0};
+    volatile uint32_t gate = 0, mark = 0;
+    event(&a, &gate, NVN_EV_WAIT, 1); event(&a, &mark, 0, 1); end(&a);
+    NVNsync sync = {0}; sync_t *s = (sync_t *)&sync;
+    sync_reg(s);
+    submit(&qa, &a);
+    CHECK(nvn_be_xq_fence(&qa, s) && nvn_be_xq_owed(s, NULL));
+    signal_only(&gate, 1);
+    const uint64_t blocks = atomic_load(&g_syncwait_blocks);
+    (void)h_nvnSyncWait(&sync, 0);
+    const int owed = nvn_be_xq_owed(s, NULL);
+    fake_complete(NVN_GPU_DONE_OK);   // mark 是流里 GPU 写的事件：替身 GPU 完成后才落
+    printf("XQ signal then SyncWait: owed %d (expect 0), blocking waits +%llu (expect 0), mark after GPU %u (expect 1)\n",
+           owed, (unsigned long long)(atomic_load(&g_syncwait_blocks) - blocks), mark);
+    CHECK(!owed && atomic_load(&g_syncwait_blocks) == blocks && mark == 1);
+    sync_unreg(s);
+}
+// 另一线程正阻塞在 nvnSyncWait 等欠在停住队列上的栅栏：信号叫醒它、它自己放行（按叫醒次数判，不量墙钟；
+//   没叫醒就只能等满 100 毫秒走冲刷，叫醒数不涨）
+static void t_signal_wakes_waiter(void) {
+    stream a = {0};
+    volatile uint32_t gate = 0, mark = 0;
+    event(&a, &gate, NVN_EV_WAIT, 1); event(&a, &mark, 0, 1); end(&a);
+    NVNsync sync = {0}; sync_t *s = (sync_t *)&sync;
+    sync_reg(s);
+    submit(&qa, &a);
+    CHECK(nvn_be_xq_fence(&qa, s) && nvn_be_xq_owed(s, NULL));
+    const uint64_t wakes = nvn_be_xq_sig_wakes(), blocks = atomic_load(&g_syncwait_blocks);
+    struct hle_waiter w = {.sync = &sync};
+    pthread_t th;
+    CHECK(!pthread_create(&th, NULL, wait_hle, &w));
+    while (atomic_load(&g_syncwait_blocks) == blocks) sched_yield();   // 等待线程已进入阻塞等待
+    signal_only(&gate, 1);
+    CHECK(!pthread_join(th, NULL));
+    printf("XQ signal wakes SyncWait waiter: wakes +%llu (expect 1), owed %d (expect 0), mark %u (expect 1)\n",
+           (unsigned long long)(nvn_be_xq_sig_wakes() - wakes), nvn_be_xq_owed(s, NULL), mark);
+    CHECK(nvn_be_xq_sig_wakes() == wakes + 1 && !nvn_be_xq_owed(s, NULL) && mark == 1);
+    fake_complete(NVN_GPU_DONE_OK);
+    sync_unreg(s);
 }
 static void t_recorded(int queued) {
     volatile uint32_t gate = 0, mark = 0;
@@ -772,6 +844,9 @@ int main(void) {
     t_pending();
     t_worker();
     t_late();
+    t_signal_deferred();
+    t_signal_syncwait();
+    t_signal_wakes_waiter();
     CHECK(!nvn_be_shutdown_session());
     printf("%s t_rp_xqueue：%d 项检查，%d 项不通\n", g_fail ? "✗" : "✓", g_checks, g_fail);
     return g_fail != 0;

@@ -238,6 +238,11 @@ void nvn_be_xq_finalize(void *q) {
 int nvn_be_xq_any(void) { pthread_mutex_lock(&g_xq_mu); int n = g_nxq; pthread_mutex_unlock(&g_xq_mu); return n; }
 // After the CPU wrote an event (caller holds the submit lock): parked queues it satisfies are replayed now, not at the next submission (ev_wait parks on CPU-written events too)
 void nvn_be_xq_resume_ready(void) { if (g_nxq) xq_drain_ready(); }
+// 本后端照旧在打信号的线程上当场接着回放（回放在异步回放线程上、提交锁只护入队，不挡上屏）；
+//   安卓回放层改成只记一笔、留给下一次提交（graphics/nvn/replay/rp_xqueue.inc g_xq_sig），这里没有待放行的信号
+void nvn_hle_submit_lock(void), nvn_hle_submit_unlock(void);
+void nvn_be_xq_note_signal(void) { nvn_hle_submit_lock(); nvn_be_xq_resume_ready(); nvn_hle_submit_unlock(); }
+int nvn_be_xq_signal_pending(void) { return 0; }
 // QueueFenceSync on q: 1 = q has parked work, the fence is owed (published when that work is replayed)
 int nvn_be_xq_fence(void *q, void *sv) {
     sync_t *s = sv; xq_t *e = xq_find(q); if (!e || !(e->ncont || e->parked)) return 0;

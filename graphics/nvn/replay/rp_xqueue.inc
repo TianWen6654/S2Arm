@@ -260,6 +260,17 @@ typedef struct xq_owed {
 } xq_owed;
 static xq_owed *g_owed;
 static pthread_cond_t g_xq_cv = PTHREAD_COND_INITIALIZER;
+// CPU 事件信号（nvnEventSignal）只记一笔，不在打信号的线程上回放：原先游戏线程持提交锁当场把停住的队列整段回放，
+//   上屏线程的提交被同一把锁挡住（真机慢帧：上屏线程在 CPU 上 6 毫秒、不在 176 毫秒）。回放留给下一次提交（xq_submit 先恢复）、
+//   冲刷点（QueueFinish / present / Finalize 经 nvn_be_xq_flush）、CPU 等欠的栅栏前（nvnSyncWait）与读事件值（nvnEventGetValue）。
+static _Atomic int g_xq_sig;
+static uint64_t g_xqs_sig_wakes;   // 欠栅栏的 CPU 等待被信号叫醒、自己去放行的次数（单测按次数判，不量墙钟）
+void nvn_be_xq_note_signal(void) {   // 顺手叫醒在等欠栅栏的 CPU 线程（nvn_be_xq_owed_wait）：它自己放行，不白等到 100 毫秒
+    atomic_store_explicit(&g_xq_sig, 1, memory_order_release);
+    pthread_mutex_lock(&g_xq_mu); pthread_cond_broadcast(&g_xq_cv); pthread_mutex_unlock(&g_xq_mu);
+}
+int nvn_be_xq_signal_pending(void) { return atomic_load_explicit(&g_xq_sig, memory_order_acquire); }
+uint64_t nvn_be_xq_sig_wakes(void) { pthread_mutex_lock(&g_xq_mu); uint64_t n = g_xqs_sig_wakes; pthread_mutex_unlock(&g_xq_mu); return n; }   // 单测读数
 static xq_owed **xq_owed_locked(const void *s) {
     xq_owed **p = &g_owed;
     while (*p && (*p)->s != s) p = &(*p)->next;
@@ -332,12 +343,14 @@ int nvn_be_xq_owed_wait(const void *s, uint64_t ns) {
     pthread_mutex_lock(&g_xq_mu);
     const xq_owed *o = *xq_owed_locked(s);
     uint32_t gen = o ? o->gen : 0;
+    int sig = 0;
     while (o && o->gen == gen) {
+        if (atomic_load_explicit(&g_xq_sig, memory_order_acquire)) { sig = 1; g_xqs_sig_wakes++; break; }
         int rc = mono_cond_wait_until(&g_xq_cv, &g_xq_mu, deadline);
         o = *xq_owed_locked(s);
         if (rc) break;
     }
-    int released = !o || o->gen != gen;
+    int released = !o || o->gen != gen ? 1 : sig ? 2 : 0;   // 2 = 有信号待放行：调用方持提交锁 resume_ready 后再看
     pthread_mutex_unlock(&g_xq_mu);
     atomic_fetch_add_explicit(&g_xqs_owed_waits, 1, memory_order_relaxed);
     { const uint64_t t = mono_now_ns(); if (t > now) atomic_fetch_add_explicit(&g_xqs_owed_wait_ns, t - now, memory_order_relaxed); }
@@ -600,6 +613,7 @@ static void xq_resume(xq *e) {
     if (!e->head) xq_drop(e);
 }
 void nvn_be_xq_resume_ready(void) {
+    atomic_store_explicit(&g_xq_sig, 0, memory_order_relaxed);   // 下面整表重查：此刻之前的信号都算进去
     for (;;) {
         xq *e = g_xq;
         while (e && !xq_ready(e->head)) e = e->next;
@@ -623,7 +637,7 @@ void nvn_be_xq_resume_ready(void) {
 // 先处理依赖队列，不能让 QueueFinish / present 越过前面的 QueueWaitSync。
 // 沿依赖查找前先解环。每片都可能重停，不能只放一次。
 void nvn_be_xq_flush(void *q, const char *why) {
-    if (g_xq_graph_dirty) nvn_be_xq_resume_ready();
+    if (g_xq_graph_dirty || nvn_be_xq_signal_pending()) nvn_be_xq_resume_ready();
     xq *e;
     while ((e = xq_find(q))) {
         xq *owner;
