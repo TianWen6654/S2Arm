@@ -11584,6 +11584,10 @@
   "en": "Prebuilt pipelines were only partly made this time ({0}); scenes that were not compiled are compiled on the device the first time they appear"
  },
  {
+  "source": "这次有 {0} 支计算管线没编成，用到它们的画面第一次遇到要手机现编",
+  "en": "{0} compute pipelines were not compiled this time; scenes that use them are compiled on the device the first time they appear"
+ },
+ {
   "source": "游戏照常能玩，只是没编成的那部分画面第一次遇到要手机现编，开头会卡一下、更费电（编过的会记住）。请导出诊断反馈给我们，修好后重新出包就能带全。",
   "en": "The game still works; only the scenes that were not compiled are compiled on the device the first time they appear, so the start stutters a little and uses more power (compiled ones are remembered). Please export diagnostics and send them to us; once fixed, exporting again will include them all."
  },
