@@ -23,6 +23,8 @@
 #pragma weak rp_tex_ensure_storage
 #pragma weak rp_tex_afbc_generation
 #pragma weak nvn_gpu_xfb_set
+#pragma weak rp_tex_clear_active   // rp_pass.c 提供；只链本文件不链 rp_pass.c 的隔离夹具里没有，读作 0（同 rp_buf.c）
+static inline int tex_clear_parked(void) { return &rp_tex_clear_active && rp_tex_clear_active; }
 
 static uint64_t afbc_generation(void) {
     const uint64_t gen = rp_tex_afbc_generation ? rp_tex_afbc_generation() : 0;
@@ -1584,7 +1586,7 @@ static int g_log_left;   // 逐笔日志还剩几行（调试开关 nvk_drawlog�
 #include "rp_pipe_memo.h"   // 回放线程私有管线备忘（配方 → 后端句柄，命中不进后端）
 static struct rp_pm g_pm; static int g_pm_on = -1;   // rp_draw_reset 清空。开关 nvk_pipe_memo 缺省开、会话打开时读定
 #include "rp_draw_same.inc"
-// nvk_misc_fast（缺省 0，#324）：回放线程零碎开销根修（索引解析合批 / 同环境复用、超集自采样判定缓存）。
+// nvk_misc_fast（缺省 1，#324）：回放线程零碎开销根修（索引解析合批 / 同环境复用、超集自采样判定缓存）。
 static int g_misc_fast = -1; static unsigned g_misc_fast_k;
 static inline int draw_misc_fast(void) {
     if (g_misc_fast < 0 || !(++g_misc_fast_k & 255)) g_misc_fast = nvn_plat_flag("nvk_misc_fast", 1) != 0;
@@ -1597,7 +1599,8 @@ static inline int ib_env_same(const struct sm_env *a, const struct sm_env *b) {
 }
 static int ib_reuse_hit(nvn_gpu_cmd c, uint64_t addr, uint64_t len, nvn_gpu_buf *buf, uint64_t *off) {
     struct rp_rec *const R = rp_rec_cur;   // S2Arm：录制上下文（全局量经 R 宏访问）
-    if (!g_ib_c.ok || g_prog->vac || g_layer_iter || __atomic_load_n(&g_cap_on, __ATOMIC_ACQUIRE) ||
+    // 索引复用独立于 nvk_draw_same，挂起的贴图清除须由缓冲解析按读取范围先落地。
+    if (!g_ib_c.ok || tex_clear_parked() || g_prog->vac || g_layer_iter || __atomic_load_n(&g_cap_on, __ATOMIC_ACQUIRE) ||
         nvn_dirty_tracking_unreliable() || !rp_buf_reuse_ok()) return 0;
     const struct sm_env now = sm_env_now(c);
     if (!ib_env_same(&g_ib_c.e, &now)) return 0;
