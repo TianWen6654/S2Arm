@@ -44,18 +44,20 @@ void *s2a_wg_make(const char *name) {
         return 0;
     });
     if (rc == WG_EXC) return NULL;   // 抛异常：wg_guard 已记红日志
-    return (void *)wg;
+    // os_workgroup_interval_t 是 ObjC 对象类型(OS_os_workgroup)：iOS 壳按 ARC 编，对象↔void* 互转必须显式 __bridge(不转移所有权，
+    //   我们只借用句柄调系统函数，不碰引用计数)；单测按 MRC 编，__bridge 在非 ARC 下是 no-op，两种编法都过。join 令牌 tok 是 C struct 指针(os_workgroup_join_token_s*)、非 ObjC 对象，不桥接。
+    return (__bridge void *)wg;
 }
 
 int s2a_wg_join(void *wg, void *tok) {
-    return wg_guard("os_workgroup_join", ^{ return (int)os_workgroup_join((os_workgroup_t)wg, (os_workgroup_join_token_t)tok); });
+    return wg_guard("os_workgroup_join", ^{ return (int)os_workgroup_join((__bridge os_workgroup_t)wg, (os_workgroup_join_token_t)tok); });
 }
 void s2a_wg_leave(void *wg, void *tok) {
-    wg_guard("os_workgroup_leave", ^{ os_workgroup_leave((os_workgroup_t)wg, (os_workgroup_join_token_t)tok); return 0; });
+    wg_guard("os_workgroup_leave", ^{ os_workgroup_leave((__bridge os_workgroup_t)wg, (os_workgroup_join_token_t)tok); return 0; });
 }
 int s2a_wg_interval_start(void *wg, uint64_t start, uint64_t deadline) {
-    return wg_guard("os_workgroup_interval_start", ^{ return (int)os_workgroup_interval_start((os_workgroup_interval_t)wg, start, deadline, NULL); });
+    return wg_guard("os_workgroup_interval_start", ^{ return (int)os_workgroup_interval_start((__bridge os_workgroup_interval_t)wg, start, deadline, NULL); });
 }
 int s2a_wg_interval_finish(void *wg) {
-    return wg_guard("os_workgroup_interval_finish", ^{ return (int)os_workgroup_interval_finish((os_workgroup_interval_t)wg, NULL); });
+    return wg_guard("os_workgroup_interval_finish", ^{ return (int)os_workgroup_interval_finish((__bridge os_workgroup_interval_t)wg, NULL); });
 }
