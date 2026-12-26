@@ -29,7 +29,8 @@ static int wg_guard(const char *what, int (^body)(void)) {
 }
 int s2a_wg_guard_run_for_test(int (^body)(void)) { return wg_guard("单测", body); }
 
-os_workgroup_interval_t s2a_wg_make(const char *name) {
+// 接口按不透明 void * 给（见 s2a_wg_objc.h：核心头不依赖 os/workgroup.h）；真身是 os_workgroup_interval_t / os_workgroup_join_token_t，这里转回。
+void *s2a_wg_make(const char *name) {
     __block os_workgroup_interval_t wg = NULL;
     int rc = wg_guard("AudioWorkIntervalCreate", ^{
         s2a_wg_mk_t mk = g_mk_override;
@@ -43,18 +44,18 @@ os_workgroup_interval_t s2a_wg_make(const char *name) {
         return 0;
     });
     if (rc == WG_EXC) return NULL;   // 抛异常：wg_guard 已记红日志
-    return wg;
+    return (void *)wg;
 }
 
-int s2a_wg_join(os_workgroup_t wg, os_workgroup_join_token_t tok) {
-    return wg_guard("os_workgroup_join", ^{ return (int)os_workgroup_join(wg, tok); });
+int s2a_wg_join(void *wg, void *tok) {
+    return wg_guard("os_workgroup_join", ^{ return (int)os_workgroup_join((os_workgroup_t)wg, (os_workgroup_join_token_t)tok); });
 }
-void s2a_wg_leave(os_workgroup_t wg, os_workgroup_join_token_t tok) {
-    wg_guard("os_workgroup_leave", ^{ os_workgroup_leave(wg, tok); return 0; });
+void s2a_wg_leave(void *wg, void *tok) {
+    wg_guard("os_workgroup_leave", ^{ os_workgroup_leave((os_workgroup_t)wg, (os_workgroup_join_token_t)tok); return 0; });
 }
-int s2a_wg_interval_start(os_workgroup_interval_t wg, uint64_t start, uint64_t deadline) {
-    return wg_guard("os_workgroup_interval_start", ^{ return (int)os_workgroup_interval_start(wg, start, deadline, NULL); });
+int s2a_wg_interval_start(void *wg, uint64_t start, uint64_t deadline) {
+    return wg_guard("os_workgroup_interval_start", ^{ return (int)os_workgroup_interval_start((os_workgroup_interval_t)wg, start, deadline, NULL); });
 }
-int s2a_wg_interval_finish(os_workgroup_interval_t wg) {
-    return wg_guard("os_workgroup_interval_finish", ^{ return (int)os_workgroup_interval_finish(wg, NULL); });
+int s2a_wg_interval_finish(void *wg) {
+    return wg_guard("os_workgroup_interval_finish", ^{ return (int)os_workgroup_interval_finish((os_workgroup_interval_t)wg, NULL); });
 }

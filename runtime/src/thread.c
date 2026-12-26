@@ -1335,7 +1335,7 @@ static int wg_on(void) {
     const char *pm = getenv("S2A_WG_PERIOD_MS"); double ms = pm ? atof(pm) : 0;
     mach_timebase_info(&g_wg_tb); g_wg_period = ms > 0 ? (uint64_t)(ms * 1e6 * g_wg_tb.denom / g_wg_tb.numer) : 0;
     if (!s2a_wg_make) { LOG("帧间隔工作组：系统调用外壳未链接（Mac 原生宿主 / 单测），本功能关"); return 0; }
-    g_wg = s2a_wg_make("s2a.frame");   // 外壳内 @try/@catch 建工作组：抛异常 / 找不到 / 返回空都已记红日志、返回 NULL
+    g_wg = (os_workgroup_interval_t)s2a_wg_make("s2a.frame");   // 外壳内 @try/@catch 建工作组：抛异常 / 找不到 / 返回空都已记红日志、返回 NULL（接口是 void *，这里转回真身）
     if (!g_wg) return 0;
     atomic_store(&g_wg_want, g_wg_mode != 4);
     g_wg_state = 1; LOG("帧间隔工作组：开（%s：%s，帧周期 %s）", e, g_wg_mode == 1 ? "出图 / 主线程 / 提交 / 编码 / 拷贝 / 上屏常在组" : g_wg_mode == 2 ? "只有出图线程" : g_wg_mode == 3 ? "出图 / 编码 / 拷贝 / 上屏 + 全部游戏线程常在组" :

@@ -16,11 +16,11 @@
 #include <unistd.h>
 #include <sys/wait.h>
 
-extern os_workgroup_interval_t s2a_wg_make(const char *name);
-extern int  s2a_wg_join(os_workgroup_t wg, os_workgroup_join_token_t tok);
-extern void s2a_wg_leave(os_workgroup_t wg, os_workgroup_join_token_t tok);
-extern int  s2a_wg_interval_start(os_workgroup_interval_t wg, uint64_t start, uint64_t deadline);
-extern int  s2a_wg_interval_finish(os_workgroup_interval_t wg);
+extern void *s2a_wg_make(const char *name);
+extern int  s2a_wg_join(void *wg, void *tok);
+extern void s2a_wg_leave(void *wg, void *tok);
+extern int  s2a_wg_interval_start(void *wg, uint64_t start, uint64_t deadline);
+extern int  s2a_wg_interval_finish(void *wg);
 extern void s2a_wg_set_mk_for_test(void *fn);
 extern int  s2a_wg_guard_run_for_test(int (^body)(void));
 
