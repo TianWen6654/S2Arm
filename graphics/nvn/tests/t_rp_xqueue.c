@@ -225,10 +225,17 @@ static void *wait_owed(void *arg) {
     struct owed_waiter *w = arg;
     w->owed = nvn_be_xq_owed(w->s, NULL);
     atomic_store(&w->started, 1);
-    w->ret = nvn_be_xq_owed_wait(w->s, 2000000000ull);
+    // 同 hle_nvn.c nvnSyncWait：回 2 = 等的时候来了信号、发布还没放行（打信号的一方或本线程放行后才发布），回去再等，不当已发布
+    struct timespec t0, t; clock_gettime(CLOCK_MONOTONIC, &t0);
+    while ((w->ret = nvn_be_xq_owed_wait(w->s, 2000000000ull)) == 2) {
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if (t.tv_sec - t0.tv_sec > 2) break;
+        sched_yield();
+    }
     w->published = sync_published(w->s, &w->f);
     return NULL;
 }
+uint64_t nvn_be_xq_sig_wakes(void);
 static void start_waiter(struct owed_waiter *w, pthread_t *thread) {
     CHECK(!pthread_create(thread, NULL, wait_owed, w));
     while (!atomic_load(&w->started)) sched_yield();
@@ -267,10 +274,15 @@ static void t_owed(void) {
     struct owed_waiter publish = {.s = &s};
     start_waiter(&publish, &thread);
     g_watch_sync = &s;
-    cpu_signal(&gate, 1);
+    // 固定次序：先只记信号，等等待方被信号叫醒（nvn_be_xq_owed_wait 回 2：有信号、发布还没放行）后再放行。
+    //   12-26 门禁偶发红（第 273 行）就是等待方落在「记信号」与「放行发布」之间、把 2 当成已发布；原先 cpu_signal 一气呵成，落不落进这个窗口看调度
+    const uint64_t wakes = nvn_be_xq_sig_wakes();
+    signal_only(&gate, 1);
+    while (nvn_be_xq_sig_wakes() == wakes) sched_yield();
+    if (nvn_be_xq_any()) nvn_be_xq_resume_ready();
     g_watch_sync = NULL;
     CHECK(!pthread_join(thread, NULL));
-    CHECK(publish.owed && publish.ret && publish.published && publish.f == g_pend[1].signal);
+    CHECK(publish.owed && publish.ret == 1 && publish.published && publish.f == g_pend[1].signal);
     CHECK(!g_watch_pub_at_commit && !nvn_be_xq_owed(&s, NULL));
     CHECK(nvn_be_xq_any() && nvn_be_xq_owed(&later, NULL) && !sync_published(&later, NULL));
     fake_complete(NVN_GPU_DONE_OK);
