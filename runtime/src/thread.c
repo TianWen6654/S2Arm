@@ -28,11 +28,11 @@
 #include "s2a_wg_guard.h"   // 帧间隔工作组按读数进 / 退组的判定
 #include <os/workgroup.h>
 #include "s2a_wg_objc.h"   // 帧间隔工作组系统调用外壳（@try/@catch 捕 ObjC 异常，D-5EAP）：纯 C 的本文件弱引用，下面逐个登记
-// 弱链接[host]：s2a_wg_make（ios/wg_objc.m 只在 Apple 壳里；Mac 原生宿主与原生单测不链 ios/*.m，取不到就按 wg_on 判空关功能）
-// 弱链接[host]：s2a_wg_join
-// 弱链接[host]：s2a_wg_leave
-// 弱链接[host]：s2a_wg_interval_start
-// 弱链接[host]：s2a_wg_interval_finish
+// 弱链接[host,ios,nvntest,autoplay,lab,touchtest]：s2a_wg_make（定义在 ios/wg_objc.m，只在 Apple 壳里；凡链 thread.c.o 又不链 ios/*.m 的构建——Mac 原生宿主 / 原生单测 / NVN GL 单测等——取不到就按 wg_on 判空关功能，故所有链 thread.c 的 Apple 场合都要放行）
+// 弱链接[host,ios,nvntest,autoplay,lab,touchtest]：s2a_wg_join
+// 弱链接[host,ios,nvntest,autoplay,lab,touchtest]：s2a_wg_leave
+// 弱链接[host,ios,nvntest,autoplay,lab,touchtest]：s2a_wg_interval_start
+// 弱链接[host,ios,nvntest,autoplay,lab,touchtest]：s2a_wg_interval_finish
 #endif
 #include <dlfcn.h>
 #include "s2a_mono_wait.h"   // 带超时的等待按单调钟算截止（墙钟被校时会跳）：苹果与安卓都用（thread_android.inc 的停世界等待）
