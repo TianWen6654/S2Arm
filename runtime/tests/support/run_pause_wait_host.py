@@ -6,6 +6,13 @@
 import argparse, json, os, pathlib, platform, shutil, subprocess, re
 ROOT=pathlib.Path(__file__).resolve().parents[3]
 FAULT=pathlib.Path('android/native/runtime/fault')
+def _host_weak_flags():
+    # test.c 内联 runtime/src/thread.c 编链，thread.c 弱引用 ios/wg_objc.m 的 s2a_wg_*（Apple 壳才有定义，#if __APPLE__）。
+    # 本脚本不走 make，故从 weak_link_decl 取 host 场合的放行参数（flags 子命令本就「给不走 make 的测试用」），
+    # 与 $(S2A_HOST_WEAK) 同口径、不手写。flags host 只打印放行参数、无系统库，全取即可。
+    o=subprocess.run(['/usr/bin/python3',str(ROOT/'tools/weak_link_decl.py'),'flags','host'],capture_output=True,text=True,cwd=str(ROOT)).stdout
+    return o.split()
+HOST_WEAK=_host_weak_flags()
 def function(text,signature):
     lo=text.index(signature); start=text.index('{',lo); depth=1; end=start+1
     while depth:
@@ -105,7 +112,7 @@ def main():
     if a.enable_wait_pause: env['S2A_ANDROID_WAIT_PAUSE']='1'
     else: env.pop('S2A_ANDROID_WAIT_PAUSE',None)
     rows=[]
-    for name,cmd in [('compile',['/usr/bin/clang','-O1','-g','-Wall','-Wextra','-Wno-unused-parameter','-Wno-unused-function','-I'+str(tree/'runtime/include'),str(tree/'test.c'),'-o',str(out/'test')]),
+    for name,cmd in [('compile',['/usr/bin/clang','-O1','-g','-Wall','-Wextra','-Wno-unused-parameter','-Wno-unused-function','-I'+str(tree/'runtime/include'),str(tree/'test.c'),*HOST_WEAK,'-o',str(out/'test')]),
                      ('off',[str(out/'test'),'off']),('on',[str(out/'test'),'on'])]:
         c=subprocess.run(cmd,cwd=tree,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)  # 不设墙钟超时（同 run_pause_wait_checks.run），挂死交门禁分组超时
         (out/(name+'.log')).write_bytes(c.stdout);rows.append(dict(name=name,exit=c.returncode,command=cmd,fail_rows=len(re.findall(rb'\bFAIL\b',c.stdout))))

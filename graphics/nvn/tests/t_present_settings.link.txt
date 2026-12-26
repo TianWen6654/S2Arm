@@ -176,6 +176,7 @@ hdr runtime/include/s2a_ui_text.h
 hdr runtime/include/s2a_unattended.h
 hdr runtime/include/s2a_web_page.h
 hdr runtime/include/s2a_wg_guard.h
+hdr runtime/include/s2a_wg_objc.h
 hdr runtime/include/s2a_widen_remember.h
 hdr runtime/include/s2a_window.h
 hdr runtime/ns2pro/include/NS2Transport.h
@@ -428,3 +429,8 @@ dyn _s2a_vp9_close
 dyn _s2a_vp9_decode
 dyn _s2a_vp9_open
 dyn _s2a_vpx_linked
+dyn _s2a_wg_interval_finish
+dyn _s2a_wg_interval_start
+dyn _s2a_wg_join
+dyn _s2a_wg_leave
+dyn _s2a_wg_make
