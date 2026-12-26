@@ -343,7 +343,7 @@ class BundlePlumesign(unittest.TestCase):
 
     def test_pinned_mac_hash_is_own_build(self):
         import impactor
-        self.assertEqual(impactor.BUNDLED_MAC, {"plumesign-macos-universal": "aca1d1fb1b9176a50c0847c6a222fa8d7b3c2caa4684825cb7f5df4440c6b637"})
+        self.assertEqual(impactor.BUNDLED_MAC, {"plumesign-macos-universal": "c7e956859cf69f53ef80925b937623092c653a6812bdacbb67c8bad97494083c"})
 
 
 if __name__ == "__main__":
